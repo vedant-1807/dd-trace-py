@@ -1016,6 +1016,12 @@ AI Guard
        ordinary tool calls without one. Calls made outside an agent are evaluated before the MCP request
        is sent. Headers, environment variables and other command arguments are never sent.
 
+       MCP calls that OpenAI (remote MCP tools of the Responses API) or the Anthropic MCP connector run for
+       a LangChain chat model, and OpenAI MCP approval requests, are evaluated with the model response and
+       identified by the name of their MCP server. A blocking verdict withholds the response: the provider
+       has already run its calls, but an approval request never reaches the application. Chat models that
+       use the v1 output version of LangChain are not covered yet.
+
 Code Security
 -------------
 

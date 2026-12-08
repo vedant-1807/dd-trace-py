@@ -522,6 +522,67 @@ TEST(StackUnwind, ChainEndingAtUnreadableFrameRemainsUnknown)
     EXPECT_EQ(unwind_result.truncation, TruncationStatus::Unknown);
 }
 
+TEST(StackUnwind, ReturnedCoroutineFrameReportsGeneratorFrame)
+{
+    if (!Py_IsInitialized()) {
+        Py_Initialize();
+    }
+    _set_pid(getpid());
+
+    PyObject* globals = PyDict_New();
+    ASSERT_NE(globals, nullptr);
+    ASSERT_EQ(PyDict_SetItemString(globals, "__builtins__", PyEval_GetBuiltins()), 0);
+    PyObject* result = PyRun_String(R"(
+async def returned():
+    pass
+code = returned.__code__
+)",
+                                    Py_file_input,
+                                    globals,
+                                    globals);
+    if (result == nullptr) {
+        PyErr_Print();
+    }
+    ASSERT_NE(result, nullptr);
+    auto* code = reinterpret_cast<PyCodeObject*>(PyDict_GetItemString(globals, "code"));
+    ASSERT_NE(code, nullptr);
+
+    // What a walk reads from a coroutine frame after the coroutine returned: before 3.11, CPython clears the
+    // frame's caller and generator links, and only the code object still shows it ran a coroutine.
+#if PY_VERSION_HEX >= 0x030b0000
+    _PyInterpreterFrame frame;
+    std::memset(&frame, 0, sizeof(frame));
+    frame.owner = FRAME_OWNED_BY_THREAD;
+    auto* instr =
+      reinterpret_cast<_Py_CODEUNIT*>(reinterpret_cast<uintptr_t>(code) + offsetof(PyCodeObject, co_code_adaptive));
+#if PY_VERSION_HEX >= 0x030e0000
+    frame.f_executable.bits = reinterpret_cast<uintptr_t>(code);
+    frame.instr_ptr = instr;
+#elif PY_VERSION_HEX >= 0x030d0000
+    frame.f_executable = reinterpret_cast<PyObject*>(code);
+    frame.instr_ptr = instr;
+#else
+    frame.f_code = code;
+    frame.prev_instr = instr;
+#endif
+#else
+    PyFrameObject frame;
+    std::memset(&frame, 0, sizeof(frame));
+    frame.f_code = code;
+#endif
+
+    EchionSampler echion;
+    FrameStack stack;
+    auto unwind_result =
+      unwind_frame(echion, reinterpret_cast<PyObject*>(&frame), stack, MAX_STACK_UNWIND_SAFETY_LIMIT, true);
+    ASSERT_EQ(stack.size(), 1);
+    EXPECT_EQ(unwind_result.truncation, TruncationStatus::NotTruncated);
+    EXPECT_TRUE(unwind_result.has_generator_frame);
+
+    Py_DECREF(result);
+    Py_DECREF(globals);
+}
+
 TEST(SamplingCycleState, GreenletSwitchPreservesLinkedParentFrame)
 {
     constexpr GreenletInfo::ID child_id = 101;

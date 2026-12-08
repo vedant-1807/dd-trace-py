@@ -70,7 +70,6 @@ unwind_frame(EchionSampler& echion,
 
     auto result = UnwindResult::Unknown();
     size_t frames_probed_after_limit = 0;
-    bool is_generator_frame = false;
     // An unreadable frame ends the chain (Frame::read returns no previous frame for it), but proves nothing
     // about where the thread stack ends.
     bool last_frame_is_invalid = false;
@@ -97,10 +96,9 @@ unwind_frame(EchionSampler& echion,
 #if PY_VERSION_HEX >= 0x030b0000
         auto maybe_frame = Frame::read(echion,
                                        reinterpret_cast<_PyInterpreterFrame*>(current_frame_addr),
-                                       reinterpret_cast<_PyInterpreterFrame**>(&current_frame_addr),
-                                       &is_generator_frame);
+                                       reinterpret_cast<_PyInterpreterFrame**>(&current_frame_addr));
 #else
-        auto maybe_frame = Frame::read(echion, current_frame_addr, &current_frame_addr, &is_generator_frame);
+        auto maybe_frame = Frame::read(echion, current_frame_addr, &current_frame_addr);
 #endif
         if (!maybe_frame) {
             return result;
@@ -124,7 +122,7 @@ unwind_frame(EchionSampler& echion,
         sampled_frame.is_in_gc = is_in_gc;
         stack.push_back(sampled_frame);
         result.frames_added++;
-        result.has_generator_frame |= is_generator_frame;
+        result.has_generator_frame |= sampled_frame.is_generator;
     }
 
     if (detect_truncation && !last_frame_is_invalid) {

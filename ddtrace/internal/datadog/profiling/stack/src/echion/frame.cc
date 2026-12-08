@@ -27,6 +27,8 @@ Frame::create(EchionSampler& echion, PyCodeObject* code, int lasti)
     }
 
     auto frame = std::make_unique<Frame>(*maybe_filename, *maybe_name);
+    frame->is_generator =
+      (code->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ITERABLE_COROUTINE | CO_ASYNC_GENERATOR)) != 0;
     auto infer_location_success = frame->infer_location(code, lasti);
     if (!infer_location_success) {
         return ErrorKind::LocationError;
@@ -77,13 +79,10 @@ Frame::key(PyCodeObject* code, int lasti, int firstlineno)
 // ------------------------------------------------------------------------
 #if PY_VERSION_HEX >= 0x030b0000
 Result<std::reference_wrapper<Frame>>
-Frame::read(EchionSampler& echion,
-            _PyInterpreterFrame* frame_addr,
-            _PyInterpreterFrame** prev_addr,
-            bool* is_generator_frame)
+Frame::read(EchionSampler& echion, _PyInterpreterFrame* frame_addr, _PyInterpreterFrame** prev_addr)
 #else
 Result<std::reference_wrapper<Frame>>
-Frame::read(EchionSampler& echion, PyObject* frame_addr, PyObject** prev_addr, bool* is_generator_frame)
+Frame::read(EchionSampler& echion, PyObject* frame_addr, PyObject** prev_addr)
 #endif
 {
     if (frame_addr == nullptr) {
@@ -112,10 +111,6 @@ Frame::read(EchionSampler& echion, PyObject* frame_addr, PyObject** prev_addr, b
         }
     }
     frame_addr = &iframe;
-
-    if (is_generator_frame != nullptr) {
-        *is_generator_frame = frame_addr->owner == FRAME_OWNED_BY_GENERATOR;
-    }
 
 #if PY_VERSION_HEX >= 0x030c0000
     // _PyInterpreterFrame.owner is stored as char, not the _frameowner enum
@@ -229,10 +224,6 @@ Frame::read(EchionSampler& echion, PyObject* frame_addr, PyObject** prev_addr, b
 
     if (copy_type(frame_addr, py_frame)) {
         return ErrorKind::FrameError;
-    }
-
-    if (is_generator_frame != nullptr) {
-        *is_generator_frame = py_frame.f_gen != nullptr;
     }
 
     auto maybe_frame = Frame::get(echion, py_frame.f_code, py_frame.f_lasti);

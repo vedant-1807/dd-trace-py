@@ -55,6 +55,9 @@ class Frame
     uintptr_t code_object = 0; // PyCodeObject address, matches Python's id(code)
     int lasti = -1;            // Last bytecode offset in _Py_CODEUNIT units
     int first_lineno = 0;      // co_firstlineno, used to detect code object address reuse
+    // Whether the code object belongs to a generator or coroutine. It comes from the code flags, which, unlike
+    // the frame's own fields, stay the same after the generator suspends or returns.
+    bool is_generator = false;
 
     // ------------------------------------------------------------------------
     Frame(StringTable::Key filename, StringTable::Key name)
@@ -66,18 +69,14 @@ class Frame
       : name(name) {};
     [[nodiscard]] static Result<Frame::Ptr> create(EchionSampler& echion, PyCodeObject* code, int lasti);
 
-    // When is_generator_frame is not null, it is set to whether the frame at frame_addr belongs to a
-    // generator or coroutine, once that frame has been copied.
 #if PY_VERSION_HEX >= 0x030b0000
     [[nodiscard]] static Result<std::reference_wrapper<Frame>> read(EchionSampler& echion,
                                                                     _PyInterpreterFrame* frame_addr,
-                                                                    _PyInterpreterFrame** prev_addr,
-                                                                    bool* is_generator_frame);
+                                                                    _PyInterpreterFrame** prev_addr);
 #else
     [[nodiscard]] static Result<std::reference_wrapper<Frame>> read(EchionSampler& echion,
                                                                     PyObject* frame_addr,
-                                                                    PyObject** prev_addr,
-                                                                    bool* is_generator_frame);
+                                                                    PyObject** prev_addr);
 #endif
 
     [[nodiscard]] static Result<std::reference_wrapper<Frame>> get(EchionSampler& echion,

@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
+import typing as t
 
 from _pytest.pytester import Pytester
 import pytest
+
+from ddtrace.testing.internal.pytest import _discovery
 
 
 class TestDiscoveryMode:
@@ -76,7 +80,7 @@ class TestDiscoveryMode:
         assert result.ret == 0
 
     def test_json_fields_are_correct(self, pytester: Pytester, output_file: Path) -> None:
-        """Each JSON object has name, suite, module, parameters, suiteSourceFile.
+        """Each JSON object has name, suite, module, parameters, suiteSourceFile, unskippable.
 
         module is the dotted directory path of the test file (matching what the
         plugin reports at run time), not the framework name. A root-level file
@@ -102,6 +106,7 @@ class TestDiscoveryMode:
         assert root_entry["module"] == ""
         assert root_entry["parameters"] is None
         assert root_entry["suiteSourceFile"].endswith("test_fields.py")
+        assert root_entry["unskippable"] is False
 
         nested_entry = tests["test_nested.py"]
         assert nested_entry["name"] == "test_inner"
@@ -312,6 +317,242 @@ class TestDiscoveryMode:
         tests = self._read_discovered(output_file)
         assert len(tests) == 1
         assert tests[0]["name"] == "test_with_string_condition"
+
+    # ------------------------------------------------------------------
+    # ITR unskippable marker
+    # ------------------------------------------------------------------
+
+    def _unskippable_by_name(self, output_file: Path) -> dict[str, bool]:
+        return {e["name"]: e["unskippable"] for e in self._read_discovered(output_file)}
+
+    def test_unskippable_marker_on_test_and_module(self, pytester: Pytester, output_file: Path) -> None:
+        """A skipif(False) marker with the unskippable reason, on a test or a module, makes its tests unskippable."""
+        pytester.makepyfile(
+            test_decorated="""
+            import pytest
+
+            @pytest.mark.skipif(False, reason="datadog_itr_unskippable")
+            def test_marked():
+                pass
+
+            def test_plain():
+                pass
+            """,
+            test_module="""
+            import pytest
+
+            pytestmark = pytest.mark.skipif(False, reason="datadog_itr_unskippable")
+
+            def test_in_module():
+                pass
+            """,
+        )
+
+        pytester.inline_run()
+
+        assert self._unskippable_by_name(output_file) == {
+            "test_marked": True,
+            "test_plain": False,
+            "test_in_module": True,
+        }
+
+    def test_unskippable_marker_added_by_conftest_hooks(self, pytester: Pytester, output_file: Path) -> None:
+        """Markers that conftest hooks add during collection count, including after a hook wrapper's yield.
+
+        A conftest that only names the reason does not make the tests under it unskippable.
+        """
+        pytester.makeconftest(
+            """
+            import pytest
+
+            UNSKIPPABLE_REASON = "datadog_itr_unskippable"
+
+            def pytest_collection_modifyitems(config, items):
+                for item in items:
+                    if item.get_closest_marker("subprocess"):
+                        item.add_marker(pytest.mark.skipif(False, reason=UNSKIPPABLE_REASON))
+            """
+        )
+        pytester.makeini(
+            """
+            [pytest]
+            markers =
+                subprocess: runs a subprocess
+            """
+        )
+        pytester.makepyfile(
+            test_hooks="""
+            import pytest
+
+            @pytest.mark.subprocess
+            def test_by_hook():
+                pass
+
+            def test_plain():
+                pass
+            """
+        )
+        pytester.mkpydir("wrapped")
+        pytester.path.joinpath("wrapped", "conftest.py").write_text(
+            "import pytest\n"
+            "\n"
+            "@pytest.hookimpl(hookwrapper=True)\n"
+            "def pytest_collection_modifyitems(config, items):\n"
+            "    yield\n"
+            "    for item in items:\n"
+            "        if item.name == 'test_by_wrapper':\n"
+            "            item.add_marker(pytest.mark.skipif(False, reason='datadog_itr_unskippable'))\n"
+        )
+        pytester.path.joinpath("wrapped", "test_wrapped.py").write_text("def test_by_wrapper(): pass\n")
+
+        pytester.inline_run()
+
+        assert self._unskippable_by_name(output_file) == {
+            "test_by_hook": True,
+            "test_plain": False,
+            "test_by_wrapper": True,
+        }
+
+    def test_unskippable_requires_a_false_condition(self, pytester: Pytester, output_file: Path) -> None:
+        """As when the test runs, only a False condition makes a test unskippable; the reason in a comment doesn't."""
+        pytester.makepyfile(
+            test_conditions="""
+            import pytest
+
+            @pytest.mark.skipif("sys.platform == 'none'", reason="datadog_itr_unskippable")
+            def test_string_condition():
+                pass
+
+            @pytest.mark.skipif(0, reason="datadog_itr_unskippable")
+            def test_zero_condition():
+                pass
+
+            def test_comment():  # datadog_itr_unskippable
+                pass
+            """
+        )
+
+        pytester.inline_run()
+
+        assert self._unskippable_by_name(output_file) == {
+            "test_string_condition": False,
+            "test_zero_condition": False,
+            "test_comment": False,
+        }
+
+    # ------------------------------------------------------------------
+    # Collection summary
+    # ------------------------------------------------------------------
+
+    def _read_summary(self, output_file: Path) -> dict:
+        return json.loads(output_file.with_name(output_file.name + ".collection.json").read_text(encoding="utf-8"))
+
+    def test_summary_lists_collected_files_and_static_skips(self, pytester: Pytester, output_file: Path) -> None:
+        """The summary names every file with a collected item, deselected or skipped ones included, and the
+        statically skipped tests in the tests file's own records.
+        """
+        pytester.makepyfile(
+            test_kept="""
+            def test_kept():
+                pass
+            """,
+            test_skipped="""
+            import pytest
+
+            @pytest.mark.skip
+            def test_static():
+                pass
+            """,
+            test_deselected="""
+            def test_deselected():
+                pass
+            """,
+        )
+
+        result = pytester.inline_run("-k", "not test_deselected")
+
+        assert result.ret == 0
+        assert [t["name"] for t in self._read_discovered(output_file)] == ["test_kept"]
+        summary = self._read_summary(output_file)
+        assert summary["errors"] == []
+        assert [Path(f).name for f in summary["collectedFiles"]] == [
+            "test_deselected.py",
+            "test_kept.py",
+            "test_skipped.py",
+        ]
+        assert len(summary["staticSkips"]) == 1
+        static_skip = summary["staticSkips"][0]
+        assert static_skip["name"] == "test_static"
+        assert static_skip["suite"] == "test_skipped.py"
+        assert static_skip["suiteSourceFile"].endswith("test_skipped.py")
+        assert static_skip["unskippable"] is False
+
+    def test_summary_names_files_that_failed_to_collect(self, pytester: Pytester, output_file: Path) -> None:
+        """The summary names each file that failed to collect with pytest's message, next to the tests that
+        collected.
+        """
+        pytester.makepyfile(
+            test_ok="""
+            def test_good():
+                pass
+            """,
+            test_broken="""
+            import nonexistent_module_for_discovery_summary
+            """,
+        )
+
+        result = pytester.inline_run()
+
+        assert result.ret == 2
+        assert [t["name"] for t in self._read_discovered(output_file)] == ["test_good"]
+        summary = self._read_summary(output_file)
+        assert len(summary["errors"]) == 1
+        assert summary["errors"][0]["file"].endswith("test_broken.py")
+        assert "nonexistent_module_for_discovery_summary" in summary["errors"][0]["message"]
+        assert [Path(f).name for f in summary["collectedFiles"]] == ["test_ok.py"]
+
+    def test_summary_names_the_failed_file_outside_the_rootdir(self, pytester: Pytester, output_file: Path) -> None:
+        """A file collected outside the rootdir is named by its own path, not by its node ID joined to the
+        rootdir.
+        """
+        pytester.mkdir("unit")
+        pytester.mkdir("integration")
+        (pytester.path / "integration" / "test_broken.py").write_text("import nonexistent_module_outside_rootdir\n")
+
+        result = pytester.inline_run("--rootdir=unit", "integration")
+
+        assert result.ret == 2
+        summary = self._read_summary(output_file)
+        assert len(summary["errors"]) == 1
+        assert summary["errors"][0]["file"].endswith("integration/test_broken.py")
+
+    def test_summary_write_failure_keeps_the_discovery_result(self, pytester: Pytester, output_file: Path) -> None:
+        """When the summary can't be written, discovery still writes the tests and exits as it would without it."""
+        pytester.makepyfile(test_ok="def test_good(): pass")
+        output_file.with_name(output_file.name + ".collection.json").mkdir()
+
+        result = pytester.inline_run()
+
+        assert result.ret == 0
+        assert [t["name"] for t in self._read_discovered(output_file)] == ["test_good"]
+
+    def test_summary_write_failure_leaves_no_partial_summary(
+        self, pytester: Pytester, output_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A write that fails partway leaves no summary file, rather than a truncated one."""
+
+        def failing_dump(obj: object, f: t.IO[str]) -> None:
+            f.write('{"errors": [')
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr(_discovery, "json", SimpleNamespace(dumps=json.dumps, dump=failing_dump))
+        pytester.makepyfile(test_ok="def test_good(): pass")
+
+        result = pytester.inline_run()
+
+        assert result.ret == 0
+        assert [t["name"] for t in self._read_discovered(output_file)] == ["test_good"]
+        assert sorted(p.name for p in output_file.parent.glob(output_file.name + ".collection.json*")) == []
 
     # ------------------------------------------------------------------
     # Interaction with --ddtrace

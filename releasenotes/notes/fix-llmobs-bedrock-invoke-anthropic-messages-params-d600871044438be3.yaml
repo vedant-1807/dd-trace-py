@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where Anthropic Claude calls made with ``invoke_model`` or
+    ``invoke_model_with_response_stream`` through the botocore integration using the Messages API request format
+    were recorded without the ``system`` prompt in the input messages.
+  - |
+    LLM Observability: Fixes an issue where Anthropic Claude calls made with ``invoke_model`` or
+    ``invoke_model_with_response_stream`` through the botocore integration using the Messages API request format
+    were recorded without ``max_tokens`` in the metadata.

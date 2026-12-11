@@ -237,14 +237,19 @@ def _extract_request_params_for_invoke(params: dict[str, Any], provider: str) ->
             "stop_sequences": text_generation_config.get("stopSequences", []),
         }
     elif provider == _ANTHROPIC:
+        # A Text Completions body carries prompt and max_tokens_to_sample. A Messages body carries
+        # messages and max_tokens, with the system prompt as a top-level system field.
         prompt = request_body.get("prompt", "")
         messages = request_body.get("messages", "")
+        system = request_body.get("system")
+        if system and isinstance(messages, list):
+            messages = [{"role": "system", "content": system}] + messages
         return {
             "prompt": prompt or messages,
             "temperature": request_body.get("temperature", ""),
             "top_p": request_body.get("top_p", ""),
             "top_k": request_body.get("top_k", ""),
-            "max_tokens": request_body.get("max_tokens_to_sample", ""),
+            "max_tokens": request_body.get("max_tokens") or request_body.get("max_tokens_to_sample", ""),
             "stop_sequences": request_body.get("stop_sequences", []),
             "tools": request_body.get("tools", []),
         }

@@ -79,6 +79,9 @@ class TestLLMObsBedrock:
                 "num_generations": n_output,
             }
             expected_metadata = {"temperature": 0.9, "max_tokens": 10}
+        elif provider == "anthropic":
+            # A Text Completions body names the token limit max_tokens_to_sample.
+            expected_metadata = {"temperature": 0.9, "max_tokens": 50}
 
         with get_request_vcr().use_cassette(cassette_name):
             body, model = json.dumps(body), _MODELS[provider]
@@ -152,6 +155,35 @@ class TestLLMObsBedrock:
 
     def test_llmobs_anthropic_message(self, bedrock_client, bedrock_llmobs, test_spans):
         self._test_llmobs_invoke("anthropic_message", bedrock_client, test_spans)
+
+    @pytest.mark.parametrize(
+        "system", ["Answer like a hobbit.", [{"type": "text", "text": "Answer like a hobbit."}]], ids=["str", "blocks"]
+    )
+    def test_llmobs_anthropic_message_system_and_max_tokens(self, system, bedrock_client, bedrock_llmobs, test_spans):
+        """An Anthropic Messages body names the token limit max_tokens and carries the system prompt
+        as a top-level system field. Both belong on the span.
+        """
+        body = json.dumps(dict(_REQUEST_BODIES["anthropic_message"], system=system))
+        # The cassette was recorded with a cross-region inference profile.
+        model = "us." + _MODELS["anthropic_message"]
+        with get_request_vcr().use_cassette("anthropic_message_invoke.yaml"):
+            response = bedrock_client.invoke_model(body=body, modelId=model)
+            json.loads(response.get("body").read())
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(spans[0]),
+            span_kind="llm",
+            model_name=model,
+            model_provider="amazon_bedrock",
+            input_messages=[
+                {"content": "Answer like a hobbit.", "role": "system"},
+                {"content": "summarize the plot to the lord of the rings in a dozen words", "role": "user"},
+            ],
+            output_messages=[{"content": mock.ANY, "role": "assistant"}],
+            metadata={"temperature": 0.0, "max_tokens": 50},
+            tags=BEDROCK_TAGS,
+        )
 
     def test_llmobs_cohere_single_output_invoke(self, bedrock_client, bedrock_llmobs, test_spans):
         self._test_llmobs_invoke("cohere", bedrock_client, test_spans, cassette_name="cohere_invoke_single_output.yaml")
@@ -240,6 +272,31 @@ class TestLLMObsBedrock:
             bedrock_client,
             test_spans,
             expected_metrics={"input_tokens": 21, "output_tokens": 22, "total_tokens": 43},
+        )
+
+    def test_llmobs_anthropic_message_invoke_stream_system_and_max_tokens(
+        self, bedrock_client, bedrock_llmobs, test_spans
+    ):
+        body = json.dumps(dict(_REQUEST_BODIES["anthropic_message"], system="Answer like a hobbit."))
+        model = _MODELS["anthropic_message"]
+        with get_request_vcr().use_cassette("anthropic_message_invoke_stream.yaml"):
+            response = bedrock_client.invoke_model_with_response_stream(body=body, modelId=model)
+            for _ in response.get("body"):
+                pass
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(spans[0]),
+            span_kind="llm",
+            model_name=model,
+            model_provider="amazon_bedrock",
+            input_messages=[
+                {"content": "Answer like a hobbit.", "role": "system"},
+                {"content": "summarize the plot to the lord of the rings in a dozen words", "role": "user"},
+            ],
+            output_messages=[{"content": mock.ANY}],
+            metadata={"temperature": 0.0, "max_tokens": 50},
+            tags=BEDROCK_TAGS,
         )
 
     def test_llmobs_cohere_single_output_invoke_stream(self, bedrock_client, bedrock_llmobs, test_spans):

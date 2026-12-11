@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where a document ``score`` of ``0`` passed to ``LLMObs.annotate()`` on a
+    retrieval or embedding span was dropped, so the document was recorded without a score.

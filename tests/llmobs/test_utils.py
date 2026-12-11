@@ -347,6 +347,13 @@ def test_documents_with_list_of_dicts():
     assert documents.documents[1] == {"text": "world"}
 
 
+def test_documents_with_zero_score():
+    """A score of zero is a value, such as the distance of an exact match, and not a missing score."""
+    documents = Documents([{"text": "hello", "score": 0}, {"text": "world", "score": 0.0}, {"text": "none"}])
+    assert documents.documents == [{"text": "hello", "score": 0}, {"text": "world", "score": 0.0}, {"text": "none"}]
+    assert "score" not in Documents({"text": "hello", "score": None}).documents[0]
+
+
 def test_documents_with_incorrect_type():
     with pytest.raises(TypeError):
         Documents(123)
@@ -374,6 +381,8 @@ def test_documents_dictionary_with_incorrect_value_types():
         Documents({"text": "hello", "name": {"key": "value"}})
     with pytest.raises(TypeError):
         Documents([{"text": "hello", "score": "123"}])
+    with pytest.raises(TypeError):
+        Documents([{"text": "hello", "score": ""}])
 
 
 def test_json_serialize_primitives():

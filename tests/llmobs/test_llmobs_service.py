@@ -1066,6 +1066,18 @@ def test_annotate_document_list(llmobs):
         assert documents[1]["score"] == 0.9
 
 
+def test_annotate_document_zero_score(llmobs):
+    with llmobs.retrieval() as span:
+        llmobs.annotate(span=span, output_data=[{"text": "exact match", "score": 0.0}, {"text": "other", "score": 1.5}])
+        assert get_llmobs_output_documents(span) == [
+            {"text": "exact match", "score": 0.0},
+            {"text": "other", "score": 1.5},
+        ]
+    with llmobs.embedding(model_name="test_model") as span:
+        llmobs.annotate(span=span, input_data=[{"text": "text", "score": 0}])
+        assert get_llmobs_input_documents(span) == [{"text": "text", "score": 0}]
+
+
 def test_annotate_incorrect_document_type_raises(llmobs):
     with llmobs.embedding(model_name="test_model") as span:
         with pytest.raises(Exception) as excinfo:
